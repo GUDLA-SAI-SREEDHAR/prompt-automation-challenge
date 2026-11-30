@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "anits-prompt-automation"
+version = "1.0.0"
+description = "Structured, secure LangChain + Google Gemini automation framework for the ANITS Prompt Automation Challenge."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "langchain>=1.5.0,<2.0.0",
+    "langchain-core>=1.8.0,<2.0.0",
+    "langchain-google-genai>=4.5.0,<5.0.0",
+    "google-genai>=3.3.0,<4.0.0",
+    "pydantic>=2.10.0,<3.0.0",
+    "pydantic-settings>=2.10.0,<3.0.0",
+    "python-dotenv>=1.0.0,<2.0.0",
+    "tenacity>=9.0.0,<10.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0,<10.0.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-v --tb=short"
