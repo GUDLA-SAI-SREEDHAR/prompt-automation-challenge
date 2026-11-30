@@ -381,6 +381,8 @@ class TaskExecutionMetric(BaseModel):
     execution_duration_ms: float = Field(ge=0.0)
     token_usage: Optional[TokenUsage] = None
     retry_count: int = Field(ge=0)
+    cache_hit: bool = Field(default=False)
+    phase_timings_ms: dict[str, float] = Field(default_factory=dict)
     api_status: Literal["success", "failed", "mock_not_called"]
     validation_status: Literal["passed", "failed", "not_run"]
     error_message: Optional[str] = None
@@ -396,6 +398,8 @@ class ExecutionMetricsReport(BaseModel):
     started_at_utc: str
     completed_at_utc: str
     total_duration_ms: float = Field(ge=0.0)
+    execution_strategy: Literal["parallel", "sequential"] = "parallel"
+    cache_hits: int = Field(default=0, ge=0)
     tasks: list[TaskExecutionMetric]
 
 

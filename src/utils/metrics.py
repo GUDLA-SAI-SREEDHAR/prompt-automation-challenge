@@ -1,10 +1,11 @@
-"""Performance and execution metrics tracking."""
+"""Thread-safe performance and execution metrics tracking."""
 
 from __future__ import annotations
 
+import threading
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from src.schemas import (
     ExecutionMetricsReport,
@@ -37,28 +38,35 @@ def extract_token_usage(raw_message: Any) -> Optional[TokenUsage]:
 
 
 class MetricsCollector:
-    """Collects per-task execution timings, token usage, retries, and statuses."""
+    """Thread-safe collector for per-task timings, cache hits, retries, and statuses."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, execution_strategy: Literal["parallel", "sequential"] = "parallel") -> None:
         self.run_id: str = str(uuid.uuid4())
         self.started_at_utc: str = datetime.now(timezone.utc).isoformat()
+        self.execution_strategy: Literal["parallel", "sequential"] = execution_strategy
+        self._lock = threading.RLock()
         self._records: list[TaskExecutionMetric] = []
 
     def record(self, metric: TaskExecutionMetric) -> None:
-        """Append a completed or failed task metric."""
-        self._records.append(metric)
+        """Append a completed or failed task metric safely across threads."""
+        with self._lock:
+            self._records.append(metric)
 
     @property
     def records(self) -> list[TaskExecutionMetric]:
-        """Return recorded metrics in execution order."""
-        return list(self._records)
+        """Return recorded metrics sorted deterministically by task_id."""
+        with self._lock:
+            return sorted(self._records, key=lambda item: item.task_id)
 
     def build_report(self, total_duration_ms: float) -> ExecutionMetricsReport:
         """Finalize and return an ExecutionMetricsReport."""
+        ordered = self.records
         return ExecutionMetricsReport(
             run_id=self.run_id,
             started_at_utc=self.started_at_utc,
             completed_at_utc=datetime.now(timezone.utc).isoformat(),
             total_duration_ms=round(total_duration_ms, 3),
-            tasks=list(self._records),
+            execution_strategy=self.execution_strategy,
+            cache_hits=sum(1 for r in ordered if r.cache_hit),
+            tasks=ordered,
         )

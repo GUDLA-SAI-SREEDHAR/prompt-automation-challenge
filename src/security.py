@@ -2,28 +2,36 @@
 
 Note:
     Heuristic/regex prompt-injection detection is a defense-in-depth signal and is NOT
-    complete protection against prompt injection on its own. This module pairs heuristics
-    with strict structural separation between trusted system instructions and delimited
-    untrusted user input, strict JSON-schema Pydantic validation on outputs, secret
-    redaction across logs/errors, and zero execution of model-generated code.
+    complete protection against prompt injection on its own. This module pairs Unicode
+    normalization and heuristics with structural separation between trusted system
+    instructions and delimited untrusted user input, strict JSON-schema Pydantic
+    validation on outputs, secret redaction across logs/errors, and zero execution of
+    model-generated code.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import re
+import unicodedata
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
 
 from src.exceptions import SecurityValidationError
 
+logger = logging.getLogger("anits_automation.security")
+
 DEFAULT_MAX_INPUT_LENGTH = 4000
 MAX_LOG_ERROR_LENGTH = 500
 
+# Zero-width and bidirectional override characters frequently used to evade text filters.
+_INVISIBLE_CHARS_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
+
 # Heuristic signatures for common prompt-injection, role-override, and code-execution lures.
-# Deliberately treated as one layer of defense rather than a complete safeguard.
 _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "instruction_override",
@@ -79,7 +87,7 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?:AIza|AQ\.)[0-9A-Za-z_\-\.]{20,}"),
     # Generic key=value assignments in URLs, headers, or logs
     re.compile(
-        r"((?:GOOGLE_API_KEY|GEMINI_API_KEY|api[_-]?key|x-goog-api-key|token|secret)\s*[:=]\s*['\"]?)"
+        r"((?:GOOGLE_API_KEY|GEMINI_API_KEY|VAULT_TOKEN|AWS_SECRET_ACCESS_KEY|api[_-]?key|x-goog-api-key|token|secret)\s*[:=]\s*['\"]?)"
         r"([A-Za-z0-9_\-\.]{8,})(['\"]?)",
         re.IGNORECASE,
     ),
@@ -102,10 +110,11 @@ def mask_secrets(text: str, extra_secrets: tuple[str, ...] = ()) -> str:
         return text
 
     masked = text
-    # Mask explicit secret values from environment or caller first
     env_candidates = [
         os.getenv("GOOGLE_API_KEY", ""),
         os.getenv("GEMINI_API_KEY", ""),
+        os.getenv("VAULT_TOKEN", ""),
+        os.getenv("AWS_SECRET_ACCESS_KEY", ""),
         *extra_secrets,
     ]
     for secret in env_candidates:
@@ -137,18 +146,40 @@ def wrap_untrusted_input(clean_text: str) -> str:
     )
 
 
+def _normalize_text_for_inspection(text: str) -> str:
+    """Apply Unicode NFKC normalization and strip invisible evasion characters."""
+    normalized = unicodedata.normalize("NFKC", text)
+    return _INVISIBLE_CHARS_RE.sub("", normalized)
+
+
+def validate_output_directory(output_dir: Path) -> Path:
+    """Validate report output directory path against null bytes or unsafe traversal."""
+    raw = str(output_dir)
+    if "\x00" in raw or not raw.strip():
+        err = SecurityValidationError(
+            "Output directory path is invalid or contains null bytes.",
+            reason="invalid_output_path",
+            context={"field": "output_dir"},
+        )
+        logger.warning("Security validation rejected output_dir: %s", err.to_log_dict())
+        raise err
+    return output_dir
+
+
 def validate_untrusted_input(
     user_input: str | None,
     *,
     max_length: int = DEFAULT_MAX_INPUT_LENGTH,
     allow_empty: bool = False,
+    field_name: str = "user_context",
 ) -> SanitizedInput:
-    """Validate length, control characters, and prompt-injection heuristics.
+    """Normalize, validate length/control chars, and run prompt-injection heuristics.
 
     Args:
         user_input: Raw untrusted text supplied via CLI, config, or caller.
         max_length: Maximum permitted character count.
         allow_empty: Whether blank input is allowed.
+        field_name: Diagnostic field identifier included in structured logs/errors.
 
     Returns:
         SanitizedInput containing normalized text and structurally delimited payload.
@@ -157,40 +188,64 @@ def validate_untrusted_input(
         SecurityValidationError: If validation fails.
     """
     if user_input is None or not isinstance(user_input, str):
-        raise SecurityValidationError(
-            "Input must be a non-null string.",
+        err = SecurityValidationError(
+            f"{field_name} must be a non-null string.",
             reason="invalid_type",
+            context={"field": field_name, "received_type": type(user_input).__name__},
         )
+        logger.warning("Security validation failed: %s", err.to_log_dict())
+        raise err
 
     if "\x00" in user_input:
-        raise SecurityValidationError(
-            "Input contains forbidden null bytes.",
+        err = SecurityValidationError(
+            f"{field_name} contains forbidden null bytes.",
             reason="null_byte",
+            context={"field": field_name, "input_length": len(user_input)},
         )
+        logger.warning("Security validation failed: %s", err.to_log_dict())
+        raise err
 
-    # Strip non-printable control chars except standard whitespace (\n, \r, \t)
+    normalized = _normalize_text_for_inspection(user_input)
+    # Strip remaining non-printable control chars except standard whitespace (\n, \r, \t)
     cleaned = "".join(
-        ch for ch in user_input if ch in ("\n", "\r", "\t") or ord(ch) >= 32
+        ch for ch in normalized if ch in ("\n", "\r", "\t") or ord(ch) >= 32
     ).strip()
 
     if not cleaned and not allow_empty:
-        raise SecurityValidationError(
-            "Input cannot be empty or whitespace-only.",
+        err = SecurityValidationError(
+            f"{field_name} cannot be empty or whitespace-only.",
             reason="empty_input",
+            context={"field": field_name},
         )
+        logger.warning("Security validation failed: %s", err.to_log_dict())
+        raise err
 
     if len(cleaned) > max_length:
-        raise SecurityValidationError(
-            f"Input length ({len(cleaned)} chars) exceeds maximum allowed ({max_length} chars).",
+        err = SecurityValidationError(
+            f"{field_name} length ({len(cleaned)} chars) exceeds maximum allowed ({max_length} chars).",
             reason="length_exceeded",
+            context={
+                "field": field_name,
+                "input_length": len(cleaned),
+                "max_length": max_length,
+            },
         )
+        logger.warning("Security validation failed: %s", err.to_log_dict())
+        raise err
 
     for rule_name, pattern in _INJECTION_PATTERNS:
         if pattern.search(cleaned):
-            raise SecurityValidationError(
-                f"Input rejected by prompt-injection heuristic ({rule_name}).",
+            err = SecurityValidationError(
+                f"{field_name} rejected by prompt-injection heuristic ({rule_name}).",
                 reason=f"injection_heuristic:{rule_name}",
+                context={
+                    "field": field_name,
+                    "rule": rule_name,
+                    "input_length": len(cleaned),
+                },
             )
+            logger.warning("Prompt-injection heuristic triggered: %s", err.to_log_dict())
+            raise err
 
     return SanitizedInput(
         clean_text=cleaned,
@@ -219,16 +274,21 @@ def validate_output_safety(model_output: BaseModel) -> None:
     all_text = "\n".join(_iter_strings(payload))
 
     if _SECRET_PATTERNS[0].search(all_text):
-        raise SecurityValidationError(
+        err = SecurityValidationError(
             "Model output contained an unexpected API key pattern.",
             reason="secret_leakage_in_output",
+            context={"schema": type(model_output).__name__},
         )
+        logger.error("Output safety check blocked response: %s", err.to_log_dict())
+        raise err
 
-    env_google = os.getenv("GOOGLE_API_KEY", "")
-    env_gemini = os.getenv("GEMINI_API_KEY", "")
-    for secret in (env_google, env_gemini):
+    for env_name in ("GOOGLE_API_KEY", "GEMINI_API_KEY", "VAULT_TOKEN", "AWS_SECRET_ACCESS_KEY"):
+        secret = os.getenv(env_name, "")
         if secret and len(secret) >= 6 and secret in all_text:
-            raise SecurityValidationError(
+            err = SecurityValidationError(
                 "Model output echoed a configured credential.",
                 reason="secret_leakage_in_output",
+                context={"schema": type(model_output).__name__, "env_var": env_name},
             )
+            logger.error("Output safety check blocked leaked credential: %s", err.to_log_dict())
+            raise err

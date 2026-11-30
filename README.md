@@ -26,28 +26,32 @@ ANITS_Prompt_Automation/
 ├── README.md                      # Project documentation
 ├── SUBMISSION_GUIDE.md            # Step-by-step evaluator guide
 ├── src/
-│   ├── config.py                  # .env loading, model validation, API key resolution
-│   ├── exceptions.py              # Typed domain/API/security/parsing exceptions
-│   ├── llm.py                     # ChatGoogleGenerativeAI factory, error mapping, Tenacity backoff
-│   ├── orchestrator.py            # Multi-task execution, metrics capture, artifact export
+│   ├── config.py                  # .env loading, model validation, API key & secret backend config
+│   ├── secrets.py                 # Pluggable secret providers (env, file, HashiCorp Vault, AWS Secrets Manager)
+│   ├── exceptions.py              # Typed domain/API/security/parsing exceptions with structured context
+│   ├── llm.py                     # Cached ChatGoogleGenerativeAI factory, error mapping, Tenacity backoff
+│   ├── orchestrator.py            # Parallel/sequential task execution, metrics capture, artifact export
 │   ├── schemas.py                 # Strict Pydantic v2 schemas & domain invariants
-│   ├── security.py                # Input limits, injection heuristics, secret masking, output checks
+│   ├── security.py                # Unicode normalization, input limits, injection heuristics, masking, output checks
 │   ├── prompts/
-│   │   ├── task1_prompt.py        # 9-section ChatPromptTemplate for Task 1
-│   │   ├── task2_prompt.py        # 9-section ChatPromptTemplate for Task 2
-│   │   └── task3_prompt.py        # 9-section ChatPromptTemplate for Task 3
+│   │   ├── task1_prompt.py        # Cached 9-section ChatPromptTemplate for Task 1
+│   │   ├── task2_prompt.py        # Cached 9-section ChatPromptTemplate for Task 2
+│   │   └── task3_prompt.py        # Cached 9-section ChatPromptTemplate for Task 3
 │   ├── chains/
-│   │   ├── base.py                # Shared LCEL execution engine & include_raw parser
+│   │   ├── base.py                # Shared LCEL execution engine, response caching, phase profiling
 │   │   ├── ecommerce.py           # Task 1 LCEL chain & deterministic mock builder
 │   │   ├── medical.py             # Task 2 LCEL chain & deterministic mock builder
 │   │   └── quantum.py             # Task 3 LCEL chain & deterministic mock builder
 │   └── utils/
+│       ├── cache.py               # Thread-safe LRU + TTL response cache
 │       ├── logger.py              # Structured logger with SecretMaskingFilter
-│       ├── metrics.py             # Timing, token usage, retry, and status metrics collector
+│       ├── metrics.py             # Thread-safe timing, token usage, cache hit, and phase profiler metrics
 │       └── exporter.py            # Markdown & JSON report writers
 ├── tests/
+│   ├── conftest.py                # Autouse environment & cache isolation fixture
 │   ├── test_schemas.py            # Pydantic v2 bounds & safety invariants
-│   ├── test_security.py           # Injection heuristics, masking, output leak checks
+│   ├── test_security.py           # Unicode normalization, injection heuristics, secret providers, leak checks
+│   ├── test_performance.py        # Concurrency speedup, LRU/TTL caching, client reuse, and CLI profiling
 │   ├── test_task1.py              # Task 1 prompt, mock, and malformed output tests
 │   ├── test_task2.py              # Task 2 exact-5 & non-autonomous safety tests
 │   ├── test_task3.py              # Task 3 exact-5 dimensions & quantum accuracy tests
@@ -154,6 +158,9 @@ Optional flags:
 
 - `--context "<supplemental text>"` — Passes supplemental context through the security validation pipeline.
 - `--output-dir <path>` — Custom output directory for reports (default: `reports/`).
+- `--sequential` — Run tasks sequentially instead of the default parallel `ThreadPoolExecutor`.
+- `--no-cache` — Bypass the in-memory LRU/TTL response cache.
+- `--profile` — Run `cProfile` around task execution and print top cumulative hotspots.
 
 ---
 
