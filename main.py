@@ -12,9 +12,10 @@ from typing import Sequence
 
 from src.config import load_settings
 from src.exceptions import AutomationError
-from src.llm import verify_model_access
+from src.llm import clear_model_cache, verify_model_access
 from src.orchestrator import run_tasks
 from src.security import safe_error_message
+from src.utils.cache import configure_response_cache
 from src.utils.logger import configure_logging
 
 
@@ -70,7 +71,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-cache",
         action="store_true",
-        help="Disable the in-memory response cache for this run.",
+        help="Disable the in-memory and disk response cache for this run.",
+    )
+    parser.add_argument(
+        "--clear-cache",
+        action="store_true",
+        help="Clear cached responses before executing tasks.",
     )
     parser.add_argument(
         "--profile",
@@ -125,6 +131,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     configure_logging(settings.log_level)
+
+    cache_store = configure_response_cache(
+        cache_dir=settings.cache_dir if settings.enable_cache else None,
+        ttl_seconds=settings.cache_ttl_seconds,
+    )
+    if args.clear_cache:
+        cache_store.clear()
+        clear_model_cache()
 
     if args.check_model:
         try:

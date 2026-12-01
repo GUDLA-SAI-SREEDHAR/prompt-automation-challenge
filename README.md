@@ -43,7 +43,7 @@ ANITS_Prompt_Automation/
 │   │   ├── medical.py             # Task 2 LCEL chain & deterministic mock builder
 │   │   └── quantum.py             # Task 3 LCEL chain & deterministic mock builder
 │   └── utils/
-│       ├── cache.py               # Thread-safe LRU + TTL response cache
+│       ├── cache.py               # Two-tier (in-memory LRU + persistent disk JSON) TTL cache
 │       ├── logger.py              # Structured logger with SecretMaskingFilter
 │       ├── metrics.py             # Thread-safe timing, token usage, cache hit, and phase profiler metrics
 │       └── exporter.py            # Markdown & JSON report writers
@@ -159,7 +159,8 @@ Optional flags:
 - `--context "<supplemental text>"` — Passes supplemental context through the security validation pipeline.
 - `--output-dir <path>` — Custom output directory for reports (default: `reports/`).
 - `--sequential` — Run tasks sequentially instead of the default parallel `ThreadPoolExecutor`.
-- `--no-cache` — Bypass the in-memory LRU/TTL response cache.
+- `--no-cache` — Bypass the in-memory and disk response cache as well as LangChain `InMemoryCache`.
+- `--clear-cache` — Clear cached responses before executing tasks.
 - `--profile` — Run `cProfile` around task execution and print top cumulative hotspots.
 
 ---

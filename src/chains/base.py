@@ -16,10 +16,10 @@ from src.exceptions import (
     AutomationError,
     StructuredOutputError,
 )
-from src.llm import get_cached_chat_model, invoke_with_retry
+from src.llm import configure_langchain_cache, get_cached_chat_model, invoke_with_retry
 from src.schemas import TaskExecutionMetric, TokenUsage
 from src.security import safe_error_message, validate_output_safety, validate_untrusted_input
-from src.utils.cache import ResponseCache, get_response_cache
+from src.utils.cache import ResponseCache, configure_response_cache, get_response_cache
 from src.utils.metrics import extract_token_usage
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
@@ -42,10 +42,34 @@ class ChainExecutionResult(Generic[ModelT]):
 
 @dataclass(frozen=True)
 class _CachedTaskPayload(Generic[ModelT]):
-    """Internal cached execution payload."""
+    """Internal cached execution payload serializable for disk persistence."""
 
     analysis: ModelT
     token_usage: Optional[TokenUsage]
+
+    def to_cache_dict(self) -> dict[str, Any]:
+        return {
+            "analysis": self.analysis.model_dump(),
+            "token_usage": self.token_usage.model_dump() if self.token_usage else None,
+        }
+
+    @classmethod
+    def from_cached(
+        cls,
+        raw: Any,
+        schema_cls: type[ModelT],
+    ) -> Optional["_CachedTaskPayload[ModelT]"]:
+        if isinstance(raw, cls):
+            validated = schema_cls.model_validate(raw.analysis.model_dump())
+            validate_output_safety(validated)
+            return cls(analysis=validated, token_usage=raw.token_usage)
+        if isinstance(raw, dict) and "analysis" in raw:
+            validated = schema_cls.model_validate(raw["analysis"])
+            validate_output_safety(validated)
+            raw_usage = raw.get("token_usage")
+            usage = TokenUsage.model_validate(raw_usage) if isinstance(raw_usage, dict) else None
+            return cls(analysis=validated, token_usage=usage)
+        return None
 
 
 def _parse_structured_response(
@@ -132,7 +156,13 @@ def execute_structured_task(
     if cache is not None:
         active_cache = cache
     elif settings.enable_cache and chain_override is None and llm_override is None:
+        configure_response_cache(
+            cache_dir=settings.cache_dir,
+            ttl_seconds=settings.cache_ttl_seconds,
+        )
         active_cache = get_response_cache()
+
+    configure_langchain_cache(settings.enable_cache)
 
     try:
         sec_t0 = time.perf_counter()
@@ -160,8 +190,9 @@ def execute_structured_task(
                 task_question=sanitized_question.clean_text,
                 clean_context=sanitized_context.clean_text,
             )
-            cached_payload = active_cache.get(cache_key)
-            if isinstance(cached_payload, _CachedTaskPayload):
+            cached_raw = active_cache.get(cache_key)
+            cached_payload = _CachedTaskPayload.from_cached(cached_raw, schema_cls)
+            if cached_payload is not None:
                 duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
                 logger.info(
                     "Task %d (%s) served from response cache in %.2f ms.",

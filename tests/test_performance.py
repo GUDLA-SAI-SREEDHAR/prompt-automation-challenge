@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+from langchain_core.globals import get_llm_cache
 from langchain_core.runnables import RunnableLambda
 from pydantic import SecretStr
 
@@ -14,7 +15,7 @@ from src.chains.ecommerce import build_mock_ecommerce_analysis
 from src.chains.medical import build_mock_medical_analysis
 from src.chains.quantum import build_mock_quantum_analysis
 from src.config import Settings
-from src.llm import get_cached_chat_model
+from src.llm import configure_langchain_cache, get_cached_chat_model
 from src.orchestrator import run_tasks
 from src.prompts import (
     DEFAULT_TASK1_QUESTION,
@@ -142,3 +143,76 @@ def test_cli_profile_and_sequential_flags(tmp_path: Path, capsys) -> None:
     captured = capsys.readouterr()
     assert "Strategy      : sequential" in captured.out
     assert "Profiler Top Hotspots" in captured.out
+
+
+def test_persistent_disk_cache_across_instances_and_cli_runs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys,
+) -> None:
+    disk_dir = tmp_path / "disk_cache"
+    expected = build_mock_ecommerce_analysis(DEFAULT_TASK1_QUESTION)
+    calls = {"count": 0}
+
+    def fake_invoke(_):
+        calls["count"] += 1
+        return {"raw": None, "parsed": expected, "parsing_error": None}
+
+    settings = Settings(enable_cache=True, cache_dir=disk_dir, max_retries=0)
+    chain = RunnableLambda(fake_invoke)
+
+    cache_proc_1: ResponseCache = ResponseCache(max_size=16, ttl_seconds=60.0, cache_dir=disk_dir)
+    res1 = execute_structured_task(
+        task_id=1,
+        task_name="ecommerce_automation",
+        task_question=DEFAULT_TASK1_QUESTION,
+        prompt=build_task1_prompt(),
+        schema_cls=EcommerceAutomationAnalysis,
+        mock_factory=build_mock_ecommerce_analysis,
+        settings=settings,
+        mock=False,
+        chain_override=chain,
+        cache=cache_proc_1,
+    )
+    assert res1.metric.cache_hit is False
+    assert calls["count"] == 1
+
+    # Simulate a brand-new process with empty in-memory cache pointing to the same disk dir
+    cache_proc_2: ResponseCache = ResponseCache(max_size=16, ttl_seconds=60.0, cache_dir=disk_dir)
+    res2 = execute_structured_task(
+        task_id=1,
+        task_name="ecommerce_automation",
+        task_question=DEFAULT_TASK1_QUESTION,
+        prompt=build_task1_prompt(),
+        schema_cls=EcommerceAutomationAnalysis,
+        mock_factory=build_mock_ecommerce_analysis,
+        settings=settings,
+        mock=False,
+        chain_override=chain,
+        cache=cache_proc_2,
+    )
+    assert res2.metric.cache_hit is True
+    assert calls["count"] == 1
+    assert cache_proc_2.stats().persistent_enabled is True
+
+    # Verify CLI persists cache across invocations and supports --clear-cache
+    monkeypatch.setenv("CACHE_DIR", str(tmp_path / "cli_cache"))
+    out_dir = tmp_path / "cli_reports"
+    assert cli.main(["--all", "--mock", "--output-dir", str(out_dir)]) == 0
+    first_out = capsys.readouterr().out
+    assert "Cache Hits    : 0" in first_out
+
+    assert cli.main(["--all", "--mock", "--output-dir", str(out_dir)]) == 0
+    second_out = capsys.readouterr().out
+    assert "Cache Hits    : 3" in second_out
+
+    assert cli.main(["--all", "--mock", "--clear-cache", "--output-dir", str(out_dir)]) == 0
+    cleared_out = capsys.readouterr().out
+    assert "Cache Hits    : 0" in cleared_out
+
+
+def test_langchain_global_llm_cache_toggle() -> None:
+    configure_langchain_cache(True)
+    assert get_llm_cache() is not None
+    configure_langchain_cache(False)
+    assert get_llm_cache() is None

@@ -10,6 +10,8 @@ from typing import Callable, TypeVar
 import httpx
 from google import genai
 from google.genai import errors as genai_errors
+from langchain_core.caches import InMemoryCache
+from langchain_core.globals import get_llm_cache, set_llm_cache
 from langchain_google_genai import ChatGoogleGenerativeAI
 from tenacity import (
     RetryCallState,
@@ -43,9 +45,20 @@ _MODEL_CACHE: dict[tuple[str, float, float, str], ChatGoogleGenerativeAI] = {}
 
 
 def clear_model_cache() -> None:
-    """Clear cached ChatGoogleGenerativeAI client instances (useful in tests)."""
+    """Clear cached ChatGoogleGenerativeAI client instances and LangChain LLM cache."""
     with _MODEL_CACHE_LOCK:
         _MODEL_CACHE.clear()
+        set_llm_cache(None)
+
+
+def configure_langchain_cache(enabled: bool = True) -> None:
+    """Enable or disable LangChain's global InMemoryCache for LLM calls."""
+    with _MODEL_CACHE_LOCK:
+        if enabled:
+            if get_llm_cache() is None:
+                set_llm_cache(InMemoryCache())
+        else:
+            set_llm_cache(None)
 
 
 def build_chat_model(settings: Settings) -> ChatGoogleGenerativeAI:
@@ -72,6 +85,7 @@ def build_chat_model(settings: Settings) -> ChatGoogleGenerativeAI:
 
 def get_cached_chat_model(settings: Settings) -> ChatGoogleGenerativeAI:
     """Return a cached ChatGoogleGenerativeAI client for identical connection settings."""
+    configure_langchain_cache(settings.enable_cache)
     api_key, _ = settings.resolve_api_key()
     key_hash = hashlib.sha256(api_key.get_secret_value().encode("utf-8")).hexdigest()[:16]
     cache_key = (

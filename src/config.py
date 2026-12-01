@@ -46,6 +46,7 @@ class Settings(BaseModel):
     max_input_length: int = Field(default=4000, ge=100, le=50000)
     enable_cache: bool = Field(default=True)
     cache_ttl_seconds: float = Field(default=300.0, ge=0.0, le=86400.0)
+    cache_dir: Path = Field(default=Path(".cache"))
     parallel_execution: bool = Field(default=True)
     max_workers: int = Field(default=3, ge=1, le=8)
     reports_dir: Path = Field(default=Path("reports"))
@@ -178,6 +179,7 @@ def load_settings(
 
     model_raw = os.getenv("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
     reports_raw = os.getenv("REPORTS_DIR", "").strip() or "reports"
+    cache_dir_raw = os.getenv("CACHE_DIR", "").strip() or ".cache"
     log_level_raw = os.getenv("LOG_LEVEL", "").strip() or "INFO"
 
     try:
@@ -194,6 +196,7 @@ def load_settings(
             max_input_length=_parse_int("MAX_INPUT_LENGTH", 4000),
             enable_cache=_parse_bool("ENABLE_RESPONSE_CACHE", True),
             cache_ttl_seconds=_parse_float("CACHE_TTL_SECONDS", 300.0),
+            cache_dir=Path(cache_dir_raw),
             parallel_execution=_parse_bool("PARALLEL_EXECUTION", True),
             max_workers=_parse_int("MAX_WORKERS", 3),
             reports_dir=reports_dir_override if reports_dir_override else Path(reports_raw),
